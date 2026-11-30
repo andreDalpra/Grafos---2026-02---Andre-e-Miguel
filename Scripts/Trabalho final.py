@@ -1,7 +1,7 @@
 # %%
 # =====================================================================
 # Trabalho: Rede de intertravamento dos conselhos das estatais federais
-# Autor(es): Miguel   <- (coloque aqui o nome da dupla, se houver)
+# Autor(es): Miguel e André
 # Disciplina: Teoria dos Grafos / Ciência da Computação
 # Base: Dados Gerais - Conselhos e Estatais (SIEST/SEST), planilhas mensais jan-out/2026
 # =====================================================================

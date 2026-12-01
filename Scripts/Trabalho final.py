@@ -196,19 +196,18 @@ plt.show()
 
 # %% [markdown]
 # ## 3. Construção dos grafos
-# Os dois grafos são **bipartidos** (dois tipos de vértice; arestas só ligam vértices de tipos diferentes):
-# 
-# | Grafo | Vértices | Aresta | Peso |
+# Primeiro construímos uma **rede geral tripartida**, com três tipos de vértices: conselheiros, empresas estatais e órgãos indicantes. As arestas são não direcionadas e recebem o atributo `camada`, que informa qual relação representam.
+#
+# | Camada | Tipos de vértices ligados | Significado da aresta | Atributos principais |
 # |---|---|---|---|
-# | **G1** (relação i) | conselheiros e empresas | o conselheiro ocupou cadeira na empresa em algum mês de 2026 | 1 |
-# | **G2** (relação ii) | órgãos indicantes e empresas | o órgão indicou pelo menos 1 conselheiro na empresa | nº de conselheiros distintos indicados no ano |
-# 
-# Os grafos são **não direcionados**. Para os caminhos mínimos do G2 usamos a distância `dist = 1 / peso` (vínculo mais forte = "mais curto").
-# 
+# | `conselheiro_empresa` | Conselheiro — Empresa | O conselheiro ocupou uma cadeira na empresa | Custo 1, cargo e período observado |
+# | `orgao_empresa` | Órgão indicante — Empresa | O órgão indicou pelo menos um conselheiro para a empresa | Peso = número de conselheiros distintos; `dist = 1 / peso` |
+#
+# A partir da rede geral, extraímos duas camadas como subgrafos bipartidos: **G1**, formado apenas pelas arestas conselheiro–empresa, e **G2**, formado apenas pelas arestas órgão–empresa. Aplicamos as análises de cada relação ao seu respectivo subgrafo; a rede completa serve para mostrar a estrutura integrada. Assim, um caminho que atravesse as duas camadas não será tratado como prova de que um órgão indicou uma pessoa específica.
+#
 # ### Como a pessoa entra no G1
-# O G1 só deve ligar duas empresas por um conselheiro se elas **realmente compartilharam esse conselheiro ao mesmo tempo**.
-# Por isso a pessoa é dividida em **blocos de sobreposição**: duas empresas ficam no mesmo bloco se houve algum mês com a pessoa em ambas.
-# 
+# O G1 só deve ligar duas empresas por um conselheiro se elas **realmente compartilharam esse conselheiro ao mesmo tempo**. Por isso a pessoa é dividida em **blocos de sobreposição**: duas empresas ficam no mesmo bloco se houve algum mês com a pessoa em ambas.
+#
 # - quem só teve rotação vira **um vértice por empresa** (`NOME [EMPRESA]`), sem ligar as empresas;
 # - quem esteve em A+B em alguns meses e B+C em outros fica em **um vértice só** (foi ponte real entre elas — é a limitação dos 3 casos "mistos").
 
@@ -264,28 +263,74 @@ def rotulo_curto(vertice):
     return curto + (f" [{sufixo}" if sufixo else "")
 
 
-def construir_g1(arestas):
-    '''Grafo G1: conselheiro — empresa.'''
-    G = nx.Graph(name="G1: Conselheiro-Empresa")
-    for r in arestas.itertuples():
-        G.add_node(r.no_pessoa, tipo="conselheiro", rotulo=rotulo_curto(r.no_pessoa))
-        G.add_node(r.sigla, tipo="empresa", rotulo=r.sigla)
-        G.add_edge(r.no_pessoa, r.sigla, peso=1, dist=1.0, cargo=r.cargo, n_meses=r.n_meses)
+# %% [markdown]
+# ### 3.1 Construção da rede geral tripartida
+
+# %%
+# --- Construção da rede tripartida geral --------------------------------------
+def construir_grafo_geral(arestas_g1, pesos_g2, vinculos_g2):
+    """Une as duas relações em uma rede geral e identifica a camada de cada aresta."""
+    G = nx.Graph(name="Rede tripartida geral")
+
+    # Identificadores tipados evitam colisões entre nomes iguais de tipos diferentes.
+    for r in arestas_g1.itertuples():
+        pessoa = ("conselheiro", r.no_pessoa)
+        empresa = ("empresa", r.sigla)
+        G.add_node(pessoa, tipo="conselheiro", rotulo=rotulo_curto(r.no_pessoa))
+        G.add_node(empresa, tipo="empresa", rotulo=r.sigla)
+        G.add_edge(
+            pessoa, empresa, camada="conselheiro_empresa", peso=1, dist=1.0,
+            cargo=r.cargo, n_meses=r.n_meses, primeiro_mes=r.primeiro_mes,
+            ultimo_mes=r.ultimo_mes, inicio_mandato=r.inicio_mandato,
+        )
+
+    for (orgao, sigla), n in pesos_g2.items():
+        no_orgao = ("orgao", orgao)
+        empresa = ("empresa", sigla)
+        G.add_node(no_orgao, tipo="orgao", rotulo=orgao, generico=orgao in GENERICOS)
+        G.add_node(empresa, tipo="empresa", rotulo=sigla)
+        G.add_edge(
+            no_orgao, empresa, camada="orgao_empresa", peso=int(n), dist=1.0 / n,
+            vinculos=vinculos_g2[(orgao, sigla)],
+        )
+
     return G
 
 
-def construir_g2(pesos, vinculos):
-    '''Grafo G2: órgão indicante — empresa. Peso = nº de conselheiros indicados; dist = 1/peso (usada no Dijkstra).'''
-    G = nx.Graph(name="G2: Orgao indicante-Empresa")
-    for (orgao, sigla), n in pesos.items():
-        G.add_node(orgao, tipo="orgao", rotulo=orgao, generico=orgao in GENERICOS)
-        G.add_node(sigla, tipo="empresa", rotulo=sigla)
-        G.add_edge(orgao, sigla, peso=int(n), dist=1.0 / n, vinculos=vinculos[(orgao, sigla)])
-    return G
+G_GERAL = construir_grafo_geral(arestas_g1, peso_g2, vinculos_g2)
+contagem_vertices = {
+    tipo: sum(1 for _, atributos in G_GERAL.nodes(data=True) if atributos["tipo"] == tipo)
+    for tipo in ("conselheiro", "empresa", "orgao")
+}
+contagem_arestas = {
+    camada: sum(1 for _, _, atributos in G_GERAL.edges(data=True) if atributos["camada"] == camada)
+    for camada in ("conselheiro_empresa", "orgao_empresa")
+}
+print(f"Rede geral tripartida: {G_GERAL.number_of_nodes()} vértices e {G_GERAL.number_of_edges()} arestas")
+print(f"Vértices por tipo: {contagem_vertices}")
+print(f"Arestas por camada: {contagem_arestas}")
+
+# %% [markdown]
+# ### 3.2 Separação das camadas para análise
+
+# %%
+# --- Extração dos subgrafos por camada ---------------------------------------
+def extrair_subgrafo(G_geral, camada, nome):
+    """Retira uma camada da rede geral e restaura os rótulos usados nas análises."""
+    H = nx.Graph(name=nome)
+    for u, v, atributos in G_geral.edges(data=True):
+        if atributos["camada"] != camada:
+            continue
+
+        no_u, no_v = u[1], v[1]
+        H.add_node(no_u, **G_geral.nodes[u])
+        H.add_node(no_v, **G_geral.nodes[v])
+        H.add_edge(no_u, no_v, **atributos)
+    return H
 
 
-G1 = construir_g1(arestas_g1)
-G2 = construir_g2(peso_g2, vinculos_g2)
+G1 = extrair_subgrafo(G_GERAL, "conselheiro_empresa", "G1: Conselheiro-Empresa")
+G2 = extrair_subgrafo(G_GERAL, "orgao_empresa", "G2: Orgao indicante-Empresa")
 
 # Vértices-pessoa com 2+ empresas = interligados (no G1 só existem ligações simultâneas, pela divisão em blocos)
 interligados = [v for v, atributos in G1.nodes(data=True) if atributos["tipo"] == "conselheiro" and G1.degree(v) >= 2]
@@ -350,6 +395,19 @@ def desenhar(H, pos, titulo, arquivo, cor_vertice=None, tamanho=None, rotulos=No
     fig.savefig(PASTA_FIGURAS / f"{arquivo}.png", dpi=150)
     plt.show()
 
+
+# --- Rede geral tripartida: todos os tipos de vértices e as duas camadas
+pos_geral = layout_por_componente(G_GERAL, k=0.8, seed=19, colunas=8, espaco=2.4)
+desenhar(
+    G_GERAL,
+    pos_geral,
+    f"Rede geral tripartida: {G_GERAL.number_of_nodes()} vértices em {nx.number_connected_components(G_GERAL)} componentes",
+    "rede_geral_tripartida",
+    tamanho={v: 25 for v in G_GERAL},
+    rotulos=[],
+    largura=0.7,
+    figsize=(16, 9),
+)
 
 # --- G1, visão geral: todos os vértices, sem rótulos
 pos_g1 = layout_por_componente(G1, k=0.8, seed=3, colunas=8, espaco=2.4)
